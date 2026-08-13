@@ -2,7 +2,7 @@ import os
 import sys
 import types
 
-BIN = os.path.expanduser("~/.local/bin")
+BIN = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir, "bin"))
 
 
 def _load_crossfetch():

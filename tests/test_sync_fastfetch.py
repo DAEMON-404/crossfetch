@@ -3,13 +3,12 @@ import pathlib
 
 from test_crossfetch_masks import _load_crossfetch
 
-LIVE_TPL = pathlib.Path.home() / ".config/crossfetch/fastfetch.template.jsonc"
-LIVE_CFG = pathlib.Path.home() / ".config/fastfetch/config.jsonc"
+TPL = pathlib.Path(__file__).parent.parent / "fastfetch.template.jsonc"
 
-# Rendered once from LIVE_TPL under rose-pine dark and checked in, so this
+# Rendered once from the template under rose-pine dark and checked in, so this
 # test doesn't chase a live config.jsonc that legitimately drifts whenever
 # the user switches RICEFX_THEME. Regenerate with:
-#   RICEFX_THEME=dark ~/.local/bin/crossfetch --sync-fastfetch
+#   RICEFX_THEME=dark bin/crossfetch --sync-fastfetch
 # then `cp ~/.config/fastfetch/config.jsonc tests/fixtures/config.rose-pine.jsonc`
 # if the template's rose-pine output is meant to change.
 FIXTURE_CFG = pathlib.Path(__file__).parent / "fixtures" / "config.rose-pine.jsonc"
@@ -23,7 +22,7 @@ def test_roundtrip_rose_pine_reproduces_current_config(tmp_path, monkeypatch):
     importlib.reload(ricefx)
     cf.ricefx = ricefx
     out = tmp_path / "config.jsonc"
-    rc = cf.sync_fastfetch(str(LIVE_TPL), str(out))
+    rc = cf.sync_fastfetch(str(TPL), str(out))
     assert rc == 0
     assert out.read_text() == FIXTURE_CFG.read_text()
 
@@ -35,7 +34,7 @@ def test_other_theme_produces_different_config(tmp_path, monkeypatch):
     importlib.reload(ricefx)
     cf.ricefx = ricefx
     out = tmp_path / "config.jsonc"
-    assert cf.sync_fastfetch(str(LIVE_TPL), str(out)) == 0
+    assert cf.sync_fastfetch(str(TPL), str(out)) == 0
     text = out.read_text()
     assert "{{" not in text
     assert "38;2;250;189;47" in text          # gruvbox gold

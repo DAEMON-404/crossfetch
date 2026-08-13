@@ -1,5 +1,8 @@
 # crossfetch ☧
 
+[![CI](https://github.com/DAEMON-404/crossfetch/actions/workflows/ci.yml/badge.svg)](https://github.com/DAEMON-404/crossfetch/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-gold.svg)](LICENSE)
+
 An animated **Chi-Rho terminal dashboard** with a liturgical-calendar heart.
 
 The Chi-Rho (Labarum) — the Greek letters **Chi (Χ)** and **Rho (Ρ)**, the monogram of
@@ -93,6 +96,30 @@ crossfetch --feast [id]             replay a feast animation on demand
 
 `--feast` is an explicit replay: it deliberately ignores `CROSS_LITURGY` and
 `CROSS_FEAST`, which gate only the automatic behaviour.
+
+### Recipes
+
+Everything is configurable per-launch or persistently (export in your shell rc):
+
+```sh
+RICEFX_THEME=gruvbox crossfetch            # same rig, gruvbox palette
+RICEFX_THEME=catppuccin-mocha crossfetch --logo   # static art in another theme
+CROSS_MODE=rain crossfetch                 # falling-trails animation instead
+CROSS_SYMBOL=ichthys crossfetch --fetch    # fish emblem next to your specs
+CROSS_BURST=iris,rose crossfetch           # pin your own colour pair year-round
+CROSS_LITURGY=off crossfetch               # no church-calendar colouring at all
+CROSS_TIMEOUT=5 crossfetch both            # auto-exit after 5s, alternate modes
+crossfetch --feast pentecost               # replay the dove any day you like
+crossfetch --sync-fastfetch                # re-skin fastfetch to current theme
+```
+
+Set-and-forget example for `~/.zshrc`:
+
+```sh
+export RICEFX_THEME="tokyo-night"   # theme for everything
+export CROSS_MODE="burst"
+export CROSS_GLOW="1.6"
+```
 
 ### Shell integration
 
