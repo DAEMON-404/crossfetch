@@ -29,6 +29,11 @@ liturgical season:*
 
 ![crossfetch --fetch](docs/screenshots/fetch.png)
 
+*All nine emblems — Chi-Rho, Orthodox cross, Jerusalem cross, ichthys, Star of
+Bethlehem, dove, crown of thorns, skull, Kali dragon (`crossfetch --logo <emblem>`):*
+
+![emblem gallery](docs/screenshots/emblems.png)
+
 *Palette presets, each drawn from the church year (`crossfetch --list presets`):*
 
 ![preset swatches](docs/screenshots/presets.png)
