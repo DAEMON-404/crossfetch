@@ -15,10 +15,27 @@ one-time fullscreen animation, once per feast per year.
 
 Inspired by [hyfetch](https://github.com/hykilpikonna/hyfetch) — its
 pride-month easter egg is where the "seasonal one-shot animation" idea comes
-from, reimagined here around the Western liturgical calendar. Credit and thanks
-to the hyfetch authors. No hyfetch code is used; crossfetch is written from
+from, reimagined here around the Western liturgical calendar, and v2.1 adopts
+more of its feature set (palette presets, lightness adjustment, 8-bit
+fallback, custom ascii, backend choice, a setup wizard). Credit and thanks to
+the hyfetch authors. No hyfetch code is used; crossfetch is written from
 scratch and drives [fastfetch](https://github.com/fastfetch-cli/fastfetch) for
 the system-info side.
+
+## Screenshots
+
+*The fetch view — specs beside the glowing Chi-Rho, colors following the
+liturgical season:*
+
+![crossfetch --fetch](docs/screenshots/fetch.png)
+
+*Palette presets, each drawn from the church year (`crossfetch --list presets`):*
+
+![preset swatches](docs/screenshots/presets.png)
+
+*The same logo re-skinned per preset (`crossfetch --logo -p <name>`):*
+
+![preset gallery](docs/screenshots/logos.png)
 
 ## Features
 
@@ -57,6 +74,40 @@ the system-info side.
 - **Daily verse** — rotated from `verses.txt`, overridden by the feast's own
   verse on feast days.
 
+### New in 2.1 — the hyfetch feature set, church-year edition
+
+- **Twelve palette presets** (`presets.py`) — named palettes drawn from
+  Christian color symbolism instead of flags: `advent` (the wreath's three
+  violet candles and the rose one), `bethlehem`, `creation`, `easter`,
+  `pentecost` (tongues of fire), `lent`, `holy-week`, `ordinary`, `marian`,
+  `vatican`, `trinity`, `ichthys`. Pick one with `-p/--preset`, ask for
+  `random`, or pass a literal `'#hex,#hex,...'` list. An explicit preset
+  outranks the liturgical season everywhere — logo, fetch glow, burst flood.
+- **Lightness adjustment** — `--c-set-l 0.65` pins the palette's HSL
+  lightness (also accepts `65`), `--c-scale 1.2` multiplies it; overflow is
+  redistributed across channels rather than clipped, so hues survive.
+- **Gradient direction & banding** — `--align diagonal|horizontal|vertical`
+  aims the gradient; `--bands` collapses it into discrete equal stripes, the
+  classic banner look.
+- **8-bit color fallback** — `--color-mode 8bit` maps every escape through
+  the xterm-256 cube, so screen sessions and the Linux console get the full
+  show; truecolor is no longer required. The default (`auto`) stays
+  conservative: it keeps truecolor unless the terminal affirmatively cannot
+  pass RGB through (`TERM=linux`, `screen`), so existing setups render
+  exactly as before.
+- **Custom ascii art** — `--ascii-file path.txt` swaps any UTF-8 text file in
+  for the emblem: `#`/space grids become square-pixel masks like the built-in
+  symbols, anything else renders 1:1 as pre-drawn art.
+- **Backend choice** — `--backend fastfetch|neofetch` picks which *fetch
+  renders the specs block; the other is a fallback when the choice is not
+  installed.
+- **Setup wizard & config file** — `crossfetch --setup` walks color depth,
+  theme, preset, lightness, emblem, splash mode and backend, then writes
+  `~/.config/crossfetch/config.json`. Precedence is always
+  CLI flag > `CROSS_*` env > config file > auto-detection.
+- **Discoverability** — `--list presets|themes|symbols|feasts` prints the
+  valid choices (presets as color swatches), `--version` reports the version.
+
 ## Install
 
 ```sh
@@ -64,9 +115,12 @@ git clone https://github.com/DAEMON-404/crossfetch.git ~/.config/crossfetch
 install -m 755 ~/.config/crossfetch/bin/crossfetch  ~/.local/bin/crossfetch
 install -m 644 ~/.config/crossfetch/bin/liturgy.py  ~/.local/bin/liturgy.py
 install -m 644 ~/.config/crossfetch/bin/ricefx.py   ~/.local/bin/ricefx.py
+install -m 644 ~/.config/crossfetch/bin/presets.py  ~/.local/bin/presets.py
 ```
 
-Requires Python 3 and a truecolor terminal. `fastfetch` is optional but is what
+Requires Python 3. A truecolor terminal is recommended; 256-color terminals
+work too via `--color-mode 8bit` (the Linux console and `screen` are detected
+and downgraded automatically). `fastfetch` is optional but is what
 `--fetch` and `--sync-fastfetch` are built around.
 
 ## Usage
@@ -77,7 +131,15 @@ crossfetch --fetch [secs]           specs + glowing symbol
 crossfetch --logo [symbol]          static rainbow art (for fastfetch)
 crossfetch --sync-fastfetch         render themed fastfetch config
 crossfetch --feast [id]             replay a feast animation on demand
+crossfetch --setup                  interactive wizard -> config.json
+crossfetch --list WHAT              presets | themes | symbols | feasts
+crossfetch -p NAME [flags]          paint any of the above with a preset
 ```
+
+Painting flags (combine freely with the commands above): `-p/--preset`,
+`--c-set-l`, `--c-scale`, `--align`, `--bands`, `--color-mode`, `--symbol`,
+`--ascii-file`, `--backend`, `--theme`. `crossfetch -h` has the one-line
+version of each.
 
 ### Environment
 
@@ -92,6 +154,12 @@ crossfetch --feast [id]             replay a feast animation on demand
 | `CROSS_TIMEOUT` | seconds before auto-exit (0 = until keypress) |
 | `CROSS_GLOW` | seconds of `--fetch` shimmer |
 | `CROSS_FPS` | frame-rate ceiling |
+| `CROSS_PRESET` | like `--preset` (name, `random`, or `#hex,#hex,...`) |
+| `CROSS_COLOR_MODE` | like `--color-mode` (`rgb` \| `8bit`) |
+| `CROSS_ALIGN` | like `--align` |
+| `CROSS_BANDS` | `on` — like `--bands` |
+| `CROSS_ASCII` | like `--ascii-file` |
+| `CROSS_BACKEND` | like `--backend` |
 | `NO_COLOR` | skips every animation |
 
 `--feast` is an explicit replay: it deliberately ignores `CROSS_LITURGY` and
@@ -111,6 +179,12 @@ CROSS_LITURGY=off crossfetch               # no church-calendar colouring at all
 CROSS_TIMEOUT=5 crossfetch both            # auto-exit after 5s, alternate modes
 crossfetch --feast pentecost               # replay the dove any day you like
 crossfetch --sync-fastfetch                # re-skin fastfetch to current theme
+crossfetch -p advent                       # burst in the wreath's candles
+crossfetch --fetch -p marian --bands --align horizontal   # striped banner logo
+crossfetch --logo -p '#8e1600,#f6a21d'     # your own two-color palette
+crossfetch -p random --c-set-l 70          # surprise palette, lifted to 70%
+CROSS_COLOR_MODE=8bit crossfetch --fetch   # full show on a 256-color terminal
+crossfetch --ascii-file ~/my-art.txt       # your own art instead of an emblem
 ```
 
 Set-and-forget example for `~/.zshrc`:
@@ -136,8 +210,11 @@ pytest tests -q
 
 Covers the Easter computus against known dates (2024–2030), season boundaries,
 feast hits and misses, theme-table completeness, emblem mask geometry, the
-feast one-shot gate, and a byte-identical round-trip of the fastfetch template
-against a committed fixture.
+feast one-shot gate, a byte-identical round-trip of the fastfetch template
+against a committed fixture — and, for the 2.1 layer: preset resolution and
+lightness math, the xterm-256 mapping, color-mode detection, alignment and
+banding, custom masks, the config round-trip, and CLI-level checks that flags,
+env twins and the config file all agree.
 
 ## Credits
 

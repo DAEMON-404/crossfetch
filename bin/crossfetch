@@ -20,7 +20,28 @@ Usage:
                                   explicit replay: it ignores CROSS_LITURGY and
                                   CROSS_FEAST, which only gate the automatic
                                   (unrequested) season/feast behavior.
-    crossfetch -h | --help        show this help and exit
+    crossfetch --setup            interactive wizard; writes
+                                  ~/.config/crossfetch/config.json
+    crossfetch --list WHAT        presets | themes | symbols | feasts
+    crossfetch -h | --help        show the flag reference and exit
+
+Palettes and painting (hyfetch-inspired, see bin/presets.py):
+    -p/--preset NAME    named palette from the church year (advent, pentecost,
+                        marian, ...), 'random', or a literal '#hex,#hex' list.
+                        An explicit preset outranks the liturgical season.
+    --c-set-l L         pin the preset's HSL lightness (0-1, or 0-100)
+    --c-scale MULT      multiply the preset's lightness instead
+    --align DIR         diagonal (default) | horizontal | vertical gradient
+    --bands             discrete stripes instead of a smooth gradient
+    --color-mode M      rgb | 8bit | auto — 8bit keeps every effect legible
+                        on terminals without truecolor (detected by default)
+    --ascii-file PATH   custom ascii-art mask instead of a built-in emblem
+    --backend NAME      fastfetch | neofetch for the specs block
+    --theme NAME        color theme for this run (same names as RICEFX_THEME)
+
+Config file: ~/.config/crossfetch/config.json (written by --setup). The
+precedence everywhere is CLI flag > CROSS_* environment > config file >
+auto-detection, so a saved config never masks an explicit request.
 
 Behaviour:
   * Runs in the terminal's ALTERNATE screen buffer, so it never touches
@@ -65,8 +86,17 @@ Env:
 
 Static logo:
     crossfetch --logo [symbol]   print for fastfetch (arg overrides env)
+
+New-flag env twins:
+    CROSS_PRESET       like --preset
+    CROSS_COLOR_MODE   like --color-mode (rgb | 8bit)
+    CROSS_ALIGN        like --align
+    CROSS_BANDS        on | 1 | yes — like --bands
+    CROSS_ASCII        like --ascii-file
+    CROSS_BACKEND      like --backend
 """
 
+import argparse
 import datetime
 import json
 import math
@@ -80,6 +110,8 @@ import sys
 import time
 import unicodedata
 
+__version__ = "2.1.0"
+
 try:                 # the shared purple-shimmer palette, shipped alongside
     import ricefx    # (sys.path[0] is this script's own directory)
 except ImportError:  # absent -> burst degrades to ring, nothing else changes
@@ -89,6 +121,11 @@ try:
     import liturgy    # same directory as ricefx
 except Exception:
     liturgy = None
+
+try:                 # named palettes + color math (hyfetch-inspired features)
+    import presets
+except Exception:    # absent -> --preset/--color-mode degrade, core still runs
+    presets = None
 
 try:                 # Unix-only bits for "press any key to exit"
     import termios
@@ -346,6 +383,28 @@ def set_symbol(name):
     IS_ART = any(c not in "# " for r in MASK for c in r)
     SW = CW * (1 if IS_ART else PX)
 
+
+def set_custom_mask(path):
+    """Load a custom ascii-art mask from a text file (--ascii-file).
+
+    A file of '#'/' ' rows is treated like the built-in masks — every cell
+    doubled into a square pixel with the mosaic checker. Anything else is
+    taken as pre-drawn character art and rendered 1:1, the way the kali
+    dragon is, so existing neofetch-style art drops straight in.
+    """
+    global MASK, CW, CH, IS_ART, SW
+    with open(path, encoding="utf-8") as fh:
+        lines = [l.rstrip("\n") for l in fh]
+    while lines and not lines[-1].strip():
+        lines.pop()
+    if not any(l.strip() for l in lines):
+        raise ValueError(f"{path}: no visible characters")
+    MASK = lines
+    CW = max(len(r) for r in lines)
+    CH = len(lines)
+    IS_ART = any(c not in "# " for r in lines for c in r)
+    SW = CW * (1 if IS_ART else PX)
+
 # ── color helpers ───────────────────────────────────────────────────────────
 # Rose Pine only — the poster flow (teal top → gold → rose → purple →
 # blue bottom) built purely from official base-dark accents, so the symbol never
@@ -365,6 +424,13 @@ PALETTE = [
 # (see use_burst_palette) so the symbol matches the flood it is standing in;
 # every other mode, and the static fastfetch logo, keeps the poster rainbow.
 STOPS = PALETTE
+
+# An explicit palette preset (-p/--preset, resolved to rgb tuples) outranks
+# the liturgical season everywhere. BANDS switches the preset from a smooth
+# gradient to discrete stripes; ALIGN picks the gradient's direction.
+ACTIVE_PRESET = None
+BANDS = False
+ALIGN = "diagonal"     # diagonal | horizontal | vertical
 
 
 def pal(t):
@@ -390,9 +456,18 @@ def grad(t):
 
 
 def cell_t(i, j):
-    """Gradient position of mask cell (row i, col j) — vertical, plus a drift
-    away from the center axis so the X arms run ahead of the stem hue. The
-    poster is left-right symmetric, hence abs() rather than a raw diagonal."""
+    """Gradient position of mask cell (row i, col j).
+
+    diagonal (default): vertical plus a drift away from the center axis so
+    the X arms run ahead of the stem hue — the poster look. The poster is
+    left-right symmetric, hence abs() rather than a raw diagonal.
+    horizontal / vertical are the hyfetch-style alignments: rows or columns
+    of one hue, which is what makes a striped preset read as a banner.
+    """
+    if ALIGN == "horizontal":
+        return i / max(1, CH - 1)
+    if ALIGN == "vertical":
+        return j / max(1, CW - 1)
     cx = CW // 2
     return (i + 0.4 * abs(j - cx)) / (CH - 1 + 0.4 * cx)
 
@@ -423,11 +498,30 @@ IRIS = (196, 167, 231)   # iris — THE purple, reserved for ripple crests
 REVEAL_SECS = 0.45       # one-shot ripple reveal of the symbol (kept < 0.5s)
 
 
+COLOR_MODE = "rgb"    # rgb | 8bit — resolved once at startup (set_color_mode)
+
+
+def set_color_mode(mode):
+    """Route every escape this script emits through one color depth.
+
+    8bit maps each truecolor through the xterm-256 cube, which keeps every
+    effect (splash, glow, logo) legible on terminals without truecolor —
+    tmux-over-ssh, the Linux console — the same fallback ladder hyfetch has.
+    """
+    global COLOR_MODE
+    COLOR_MODE = "8bit" if mode in ("8bit", "ansi") and presets is not None \
+        else "rgb"
+
+
 def fg(rgb):
+    if COLOR_MODE == "8bit":
+        return presets.fg(rgb, "8bit")
     return f"\033[38;2;{rgb[0]};{rgb[1]};{rgb[2]}m"
 
 
 def bg_code(rgb):
+    if COLOR_MODE == "8bit":
+        return presets.bg(rgb, "8bit")
     return f"\033[48;2;{rgb[0]};{rgb[1]};{rgb[2]}m"
 
 
@@ -449,9 +543,16 @@ def visible_len(s):
 def cell_color(i, j, phase=None):
     """Color of mask cell (i, j). phase=None is the static poster gradient
     (top teal, bottom blue, end to end); a phase makes it the cyclic wave, so
-    the same cells can be repainted in place to animate the printed logo."""
+    the same cells can be repainted in place to animate the printed logo.
+
+    With --bands and an active preset the gradient collapses into discrete
+    equal stripes — the banner look — still drifting under a phase so the
+    animated modes keep moving."""
     t = cell_t(i, j)
-    rgb = grad(t) if phase is None else pal(t + phase)
+    if BANDS and ACTIVE_PRESET:
+        rgb = presets.banded(ACTIVE_PRESET, t if phase is None else (t + phase) % 1.0)
+    else:
+        rgb = grad(t) if phase is None else pal(t + phase)
     return rgb if IS_ART else scale(rgb, checker(i, j))
 
 
@@ -1050,10 +1151,15 @@ def _cross_burst_pair():
 
 def use_season_stops():
     """Point STOPS at a gradient built from today's liturgical pair, so the
-    static --logo and the --fetch glow follow the season. Explicit
-    $CROSS_BURST always wins over the season/feast pair (same rule --burst
-    itself follows). No-op when neither is set and liturgical coloring is
-    off. Ring/rain keep the poster rainbow."""
+    static --logo and the --fetch glow follow the season. An explicit
+    --preset wins over $CROSS_BURST, which wins over the season/feast pair
+    (same rule --burst itself follows). No-op when nothing is set and
+    liturgical coloring is off. Ring/rain keep the poster rainbow unless a
+    preset repaints them."""
+    global STOPS
+    if ACTIVE_PRESET:
+        STOPS = list(ACTIVE_PRESET)
+        return
     if ricefx is None:
         return
     pair = _cross_burst_pair() or _liturgy_pair()
@@ -1063,7 +1169,6 @@ def use_season_stops():
     if pair[0] not in acc or pair[1] not in acc:
         return
     a, b = acc[pair[0]], acc[pair[1]]
-    global STOPS
     STOPS = [a, lerp(a, b, 0.35), lerp(a, b, 0.7), b, lerp(b, a, 0.5), a]
 
 
@@ -1102,6 +1207,23 @@ def use_burst_palette():
     global BURST_STOPS, BURST_A, BURST_B, CREST_COL, STOPS
     if BURST_STOPS is not None:
         return
+
+    # An explicit preset repaints the burst too: its first and last colors
+    # become the two crests, with shoulders mixed toward the theme's subtle
+    # so the falloff stays clean. A --feast replay keeps the feast's own
+    # colors — that command exists to show them.
+    if ACTIVE_PRESET and FORCED_FEAST is None:
+        a, b = ACTIVE_PRESET[0], ACTIVE_PRESET[-1]
+        sub = ricefx.accent("subtle")
+        hl_high = ricefx.accent("highlightMed")
+        overlay = ricefx.accent("overlay")
+        BURST_A, BURST_B = a, b
+        BURST_STOPS = ([a, hl_high, overlay, overlay, hl_high]
+                       + [b, hl_high, overlay, overlay, hl_high])
+        CREST_COL = ricefx.accent("text")
+        STOPS = [a, ricefx.mix(a, sub, 0.55), b, ricefx.mix(b, sub, 0.55)]
+        return
+
     na, nb = _pair()
     a, b = ricefx.accent(na), ricefx.accent(nb)
 
@@ -1475,15 +1597,31 @@ def draw_rain(scr, drops, phase):
             scr.put(d["x"], yy, ch, fg(scale(pal(d["hue"] + phase), v)))
 
 
-# ── system specs (captured once from fastfetch) ──────────────────────────────
+# ── system specs (captured once from a *fetch backend) ───────────────────────
+BACKEND = "fastfetch"    # fastfetch | neofetch — set from --backend/config
+
+# Command + timeout per backend. Both are asked for the info block ALONE
+# (no logo): the composition happens in compose_fetch, which needs to own
+# the columns the art occupies. neofetch gets the longer leash — it is a
+# bash script that shells out per module, an order of magnitude slower.
+INFO_CMDS = {
+    "fastfetch": (["fastfetch", "--logo", "none", "--pipe", "false"], 6),
+    "neofetch": (["neofetch", "--off"], 20),
+}
+
+
 def capture_info():
-    """System specs from fastfetch — piped in if the shell ran it, else ours.
+    """System specs from a *fetch backend — piped in if the shell ran it,
+    else captured here.
 
     Prefer the pipe. fastfetch identifies the Shell and Terminal modules by
     walking UP the process tree, so whatever launched it is what it reports:
     run as our subprocess it says "Shell: crossfetch, Terminal: Python 3.14".
     The shell running `fastfetch ... | crossfetch --fetch` keeps zsh and kitty
     as the parents, and the pipe is just how the answer gets here.
+
+    The chosen backend is tried first, the other as a fallback — a config
+    naming an uninstalled backend degrades instead of printing nothing.
     """
     lines = []
     try:
@@ -1495,15 +1633,24 @@ def capture_info():
             lines = sys.stdin.read().splitlines()
         except (OSError, UnicodeDecodeError):
             lines = []
-    if not lines and shutil.which("fastfetch") is not None:
-        try:
-            r = subprocess.run(
-                ["fastfetch", "--logo", "none", "--pipe", "false"],
-                capture_output=True, text=True, timeout=6,
-            )
-            lines = r.stdout.splitlines()
-        except (OSError, subprocess.SubprocessError):
-            lines = []
+    if not lines:
+        order = [BACKEND] + [b for b in INFO_CMDS if b != BACKEND]
+        for name in order:
+            cmd, tmo = INFO_CMDS[name]
+            if shutil.which(cmd[0]) is None:
+                continue
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True,
+                                   timeout=tmo)
+                lines = r.stdout.splitlines()
+            except (OSError, subprocess.SubprocessError):
+                lines = []
+            # The fallback covers an UNINSTALLED choice only. An installed
+            # backend that answered empty (crash, bad config) ends the search
+            # — cascading to a second *fetch here would turn a broken
+            # fastfetch config into a 20-second neofetch stall the user
+            # never asked for, where v2.0 rendered logo-only instantly.
+            break
     while lines and not lines[-1].strip():
         lines.pop()
     return lines
@@ -1699,43 +1846,319 @@ def run(mode, timeout):
     return True
 
 
+# ── persistent config (~/.config/crossfetch/config.json) ────────────────────
+CONFIG_PATH = os.path.expanduser("~/.config/crossfetch/config.json")
+CONFIG_KEYS = ("theme", "preset", "color_mode", "mode", "symbol", "lightness",
+               "align", "bands", "backend", "ascii_file")
+
+
+def load_config(path=None):
+    """The saved config as a dict — {} when absent or unreadable. Precedence
+    everywhere is CLI > CROSS_* environment > config file > detection, so a
+    stale or broken config can never mask an explicit request."""
+    try:
+        with open(path or CONFIG_PATH, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def save_config(cfg, path=None):
+    path = path or CONFIG_PATH
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump({k: v for k, v in cfg.items()
+                   if k in CONFIG_KEYS and v is not None}, fh, indent=2)
+        fh.write("\n")
+    os.replace(tmp, path)
+
+
+# ── interactive setup wizard (--setup) ───────────────────────────────────────
+def _ask(prompt, choices, default, on_eof=None):
+    """Numbered choice prompt. Enter keeps the default; a number or a name
+    prefix picks. EOF/Ctrl-C fall back to on_eof (the default when unset)
+    rather than crashing out of the wizard halfway."""
+    print(f"\n{prompt}")
+    for n, c in enumerate(choices, 1):
+        mark = "  (default)" if c == default else ""
+        print(f"  {n}. {c}{mark}")
+    try:
+        raw = input("> ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return default if on_eof is None else on_eof
+    if not raw:
+        return default
+    if raw.isdigit() and 1 <= int(raw) <= len(choices):
+        return choices[int(raw) - 1]
+    hits = [c for c in choices if c.startswith(raw)]
+    return hits[0] if hits else default
+
+
+SEASON_CHOICE = "(liturgical season)"
+
+
+def run_setup():
+    """First-run wizard, hyfetch-style: a handful of questions, saved to
+    ~/.config/crossfetch/config.json. Every answer stays overridable per
+    launch by the CROSS_* env vars and CLI flags."""
+    print("crossfetch setup — Enter keeps the default at every step.")
+    cfg = load_config()
+
+    det = presets.detect_color_mode() if presets else "rgb"
+    color_mode = _ask(f"Color depth? (detected: {det})", ["rgb", "8bit"],
+                      cfg.get("color_mode")
+                      or ("8bit" if det in ("8bit", "ansi") else "rgb"))
+
+    pretty = {"dark": "rose-pine", "dawn": "rose-pine-dawn"}
+    themes = sorted(pretty.get(n, n) for n in ricefx.ACCENTS) if ricefx \
+        else ["rose-pine", "rose-pine-dawn"]
+    theme = _ask("Theme?", themes,
+                 cfg.get("theme") if cfg.get("theme") in themes
+                 else "rose-pine")
+
+    preset = None
+    if presets is not None:
+        print("\nPalette presets (each drawn from the church year):")
+        presets.dump()
+        pick = _ask("Preset? The default follows the liturgical calendar.",
+                    [SEASON_CHOICE] + sorted(presets.PRESETS),
+                    cfg.get("preset") or SEASON_CHOICE)
+        preset = None if pick == SEASON_CHOICE else pick
+
+    lightness = None
+    if preset:
+        try:
+            raw = input("\nLightness 0-100%? (Enter = keep the palette as-is) > ")
+            raw = raw.strip().rstrip("%")
+            if raw:
+                v = float(raw)
+                lightness = max(0.0, min(1.0, v / 100.0 if v > 1 else v))
+        except (EOFError, KeyboardInterrupt, ValueError):
+            print()
+
+    symbol = _ask("Emblem?", sorted(SYMBOLS), cfg.get("symbol") or "chi")
+    mode = _ask("Splash mode?", ["burst", "ring", "rain", "both"],
+                cfg.get("mode") or "burst")
+    installed = [b for b, (cmd, _) in INFO_CMDS.items() if shutil.which(cmd[0])]
+    backend = _ask("Fetch backend?", sorted(INFO_CMDS),
+                   cfg.get("backend")
+                   or (installed[0] if installed else "fastfetch"))
+
+    cfg.update({"theme": theme, "color_mode": color_mode, "preset": preset,
+                "lightness": lightness, "symbol": symbol, "mode": mode,
+                "backend": backend})
+    # on_eof="no": a wizard fed from a closed stdin (--setup </dev/null)
+    # answers every question with its default — fine — but must not also
+    # overwrite an existing config nobody actually confirmed.
+    if _ask("Save to ~/.config/crossfetch/config.json?", ["yes", "no"],
+            "yes", on_eof="no") == "yes":
+        save_config(cfg)
+        print("Saved. Run `crossfetch` to see it.")
+    else:
+        print("Nothing written.")
+
+
+def do_list(what):
+    if what == "presets":
+        if presets is None:
+            print("crossfetch: presets module missing", file=sys.stderr)
+            return 1
+        presets.dump()
+    elif what == "themes":
+        # The internal dark/dawn keys answer to their user-facing names —
+        # print those, matching what RICEFX_THEME and the README document.
+        pretty = {"dark": "rose-pine", "dawn": "rose-pine-dawn"}
+        names = sorted(pretty.get(n, n) for n in ricefx.ACCENTS) if ricefx \
+            else ["rose-pine", "rose-pine-dawn"]
+        print("\n".join(names))
+    elif what == "symbols":
+        print("\n".join(sorted(SYMBOLS)))
+    elif what == "feasts":
+        if liturgy is None:
+            print("crossfetch: liturgy module missing", file=sys.stderr)
+            return 1
+        print("\n".join(sorted(liturgy.FEAST_DEFS)))
+    return 0
+
+
+# ── CLI ──────────────────────────────────────────────────────────────────────
+def build_parser():
+    p = argparse.ArgumentParser(
+        prog="crossfetch",
+        description="crossfetch — animated Chi-Rho (☧) terminal dashboard "
+                    "with a liturgical-calendar heart.",
+        epilog="Most painting flags have a CROSS_* environment twin and a "
+               "config-file key; precedence is flag > env > config > "
+               "detection. Full docs in the README.")
+    p.add_argument("mode", nargs="?", choices=("burst", "ring", "rain", "both"),
+                   help="live splash effect (default: burst, or $CROSS_MODE)")
+    p.add_argument("--fetch", nargs="?", const="", metavar="SECS",
+                   help="system specs beside the glowing symbol; SECS of shimmer")
+    p.add_argument("--logo", nargs="?", const="", metavar="SYMBOL",
+                   help="print the static logo (embeddable as a fastfetch "
+                        "file-raw logo)")
+    p.add_argument("--feast", nargs="?", const="", metavar="ID",
+                   help="replay a feast animation (default: today's feast, "
+                        "else easter_day)")
+    p.add_argument("--sync-fastfetch", action="store_true",
+                   help="render the themed fastfetch config and exit")
+    p.add_argument("-p", "--preset", metavar="NAME",
+                   help="palette preset (see --list presets), 'random', or a "
+                        "literal '#hex,#hex,...' list; outranks the season")
+    p.add_argument("--c-set-l", dest="set_l", type=float, metavar="L",
+                   help="pin the preset's HSL lightness (0-1, or 0-100)")
+    p.add_argument("--c-scale", dest="scale", type=float, metavar="MULT",
+                   help="multiply the preset's lightness instead")
+    p.add_argument("--color-mode", choices=("rgb", "8bit", "auto"),
+                   help="escape-code depth (default: auto-detect)")
+    p.add_argument("--align", choices=("diagonal", "horizontal", "vertical"),
+                   help="gradient direction across the symbol")
+    p.add_argument("--bands", action="store_true",
+                   help="discrete stripes instead of a smooth gradient")
+    p.add_argument("--symbol", metavar="NAME",
+                   help="emblem to draw (see --list symbols)")
+    p.add_argument("--ascii-file", dest="ascii_file", metavar="PATH",
+                   help="custom ascii-art mask (UTF-8 text file)")
+    p.add_argument("--backend", choices=tuple(sorted(INFO_CMDS)),
+                   help="which *fetch renders the specs block")
+    p.add_argument("--theme", metavar="NAME",
+                   help="color theme for this run (see --list themes)")
+    p.add_argument("--setup", action="store_true",
+                   help="interactive wizard; writes "
+                        "~/.config/crossfetch/config.json")
+    p.add_argument("--list", dest="list_what",
+                   choices=("presets", "themes", "symbols", "feasts"),
+                   help="print the available choices and exit")
+    p.add_argument("-V", "--version", action="store_true",
+                   help="print the version and exit")
+    return p
+
+
+def _env(name):
+    return os.environ.get(name, "").strip()
+
+
 def main():
-    args = sys.argv[1:]
-    if args and args[0] in ("-h", "--help"):
-        print(__doc__.strip())
+    global ALIGN, BANDS, BACKEND, ACTIVE_PRESET, FORCED_FEAST
+    args = build_parser().parse_args()
+    if args.version:
+        print(f"crossfetch {__version__}")
         return
-    set_symbol(os.environ.get("CROSS_SYMBOL"))
+    cfg = load_config()
+
+    # Theme before anything asks for a color: ricefx caches its choice on
+    # first use, so a config theme has to reach the environment first. An
+    # explicit RICEFX_THEME in the env still wins over the config.
+    theme = args.theme or (None if _env("RICEFX_THEME") else cfg.get("theme"))
+    if theme:
+        os.environ["RICEFX_THEME"] = str(theme)
+
+    if args.setup:
+        run_setup()
+        return
+    if args.list_what:
+        sys.exit(do_list(args.list_what))
+
+    cm = (args.color_mode or _env("CROSS_COLOR_MODE").lower()
+          or cfg.get("color_mode") or "auto")
+    if cm == "auto":
+        # Conservative on purpose: v2.0 always emitted truecolor, and a bare
+        # TERM=xterm-256color (Apple Terminal, ssh without COLORTERM
+        # forwarding) almost always still renders it. Auto only downgrades
+        # when the terminal affirmatively cannot pass RGB through — the Linux
+        # console and screen, which mangles the escapes. Everything else
+        # keeps truecolor; --color-mode 8bit is the explicit opt-in for the
+        # ambiguous cases.
+        det = presets.detect_color_mode() if presets else "rgb"
+        term = os.environ.get("TERM", "")
+        cm = "8bit" if det != "rgb" and (det == "ansi"
+                                         or term.startswith("screen")) \
+            else "rgb"
+    set_color_mode(cm)
+
+    ALIGN = (args.align or _env("CROSS_ALIGN").lower()
+             or cfg.get("align") or "diagonal")
+    if ALIGN not in ("diagonal", "horizontal", "vertical"):
+        ALIGN = "diagonal"
+    # Tri-state on purpose: CROSS_BANDS=off must beat a config bands:true,
+    # per the flag > env > config precedence the docs promise.
+    if args.bands:
+        BANDS = True
+    elif _env("CROSS_BANDS"):
+        BANDS = _env("CROSS_BANDS").lower() in ("1", "on", "yes", "true")
+    else:
+        BANDS = bool(cfg.get("bands"))
+    BACKEND = (args.backend or _env("CROSS_BACKEND").lower()
+               or cfg.get("backend") or "fastfetch")
+    if BACKEND not in INFO_CMDS:
+        BACKEND = "fastfetch"
+
+    # Palette preset: an explicit palette outranks the liturgical season.
+    spec = args.preset or _env("CROSS_PRESET") or cfg.get("preset")
+    if spec:
+        if presets is None:
+            print("crossfetch: presets module missing (needed for --preset)",
+                  file=sys.stderr)
+            sys.exit(2)
+        try:
+            colors = presets.resolve(spec)
+        except ValueError as e:
+            print(f"crossfetch: {e}", file=sys.stderr)
+            sys.exit(2)
+        set_l = args.set_l
+        if set_l is not None and set_l > 1:
+            set_l /= 100.0            # accept 65 as well as 0.65, like hyfetch
+        if set_l is None and args.scale is None:
+            set_l = cfg.get("lightness")
+        ACTIVE_PRESET = presets.adjust(colors, set_l=set_l, scale=args.scale)
+        use_season_stops()            # preset branch: repaints every mode
+
+    # Symbol: an explicit --symbol/--ascii-file wins even over a feast; the
+    # env/config rotation still yields to the feast emblem, as before.
+    set_symbol(args.symbol or os.environ.get("CROSS_SYMBOL")
+               or cfg.get("symbol"))
     f = _active_feast()
-    if f:
-        set_symbol(f.emblem)      # feast emblem overrides the daily rotation
-    if args and args[0] == "--sync-fastfetch":
+    if f and not args.symbol and not args.ascii_file:
+        set_symbol(f.emblem)          # feast emblem overrides the rotation
+    ascii_file = (args.ascii_file or _env("CROSS_ASCII")
+                  or cfg.get("ascii_file"))
+    if ascii_file:
+        try:
+            set_custom_mask(os.path.expanduser(ascii_file))
+        except (OSError, ValueError, UnicodeDecodeError) as e:
+            print(f"crossfetch: cannot use ascii file: {e}", file=sys.stderr)
+            sys.exit(2)
+
+    if args.sync_fastfetch:
         sys.exit(sync_fastfetch())
-    if args and args[0] == "--logo":
-        if len(args) > 1:                 # crossfetch --logo [chi|orthodox]
-            set_symbol(args[1])
+    if args.logo is not None:
+        if args.logo:                     # crossfetch --logo [chi|orthodox]
+            set_symbol(args.logo)
         use_season_stops()
         print_logo()
         return
-    if args and args[0] == "--fetch":
+    if args.fetch is not None:
         try:
-            secs = float(args[1]) if len(args) > 1 \
+            secs = float(args.fetch) if args.fetch \
                 else float(os.environ.get("CROSS_GLOW", "1.6") or 0)
         except ValueError:
             secs = 1.6
         use_season_stops()
         fetch(secs)
         return
-    if args and args[0] == "--feast":
+    if args.feast is not None:
         if liturgy is None:
             print("crossfetch: liturgy module missing", file=sys.stderr)
             sys.exit(2)
-        fid = args[1] if len(args) > 1 else (f.id if f else "easter_day")
+        fid = args.feast or (f.id if f else "easter_day")
         fd = liturgy.FEAST_DEFS.get(fid)
         if fd is None:
             print(f"unknown feast {fid!r}; available: "
                   f"{', '.join(sorted(liturgy.FEAST_DEFS))}", file=sys.stderr)
             sys.exit(2)
-        global FORCED_FEAST
         FORCED_FEAST = fd
         set_symbol(fd.emblem)
         try:
@@ -1745,8 +2168,8 @@ def main():
         run("burst", timeout)
         return
     modes = ("burst", "rain", "ring", "both")
-    mode = args[0] if args and args[0] in modes \
-        else os.environ.get("CROSS_MODE", "burst")
+    mode = (args.mode or os.environ.get("CROSS_MODE")
+            or cfg.get("mode") or "burst")
     if mode not in modes:
         mode = "burst"
     try:
@@ -1755,9 +2178,10 @@ def main():
         timeout = 0.0
     if f and _feast_unseen(f) and sys.stdout.isatty():
         # Feast day: fullscreen burst in the feast's colors, once per year
-        # (like hyfetch's pride-month animation). Keypress still skips. Only
-        # mark it seen if it actually rendered — an early bail inside run()
-        # (NO_COLOR, tiny terminal, ...) must not burn the one-shot.
+        # (crossfetch's answer to hyfetch's seasonal one-shot). Keypress still
+        # skips. Only mark it seen if it actually rendered — an early bail
+        # inside run() (NO_COLOR, tiny terminal, ...) must not burn the
+        # one-shot.
         if run("burst", timeout if timeout else 8.0):
             _mark_feast_seen(f)
         return
