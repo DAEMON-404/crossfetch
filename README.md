@@ -271,6 +271,20 @@ lightness math, the xterm-256 mapping, color-mode detection, alignment and
 banding, custom masks, the config round-trip, and CLI-level checks that flags,
 env twins and the config file all agree.
 
+### How the animations were made
+
+`bloom` and `cross` were designed and written in one sitting on 7 September
+2026 by **Claude Fable 5.1** (Anthropic), working inside Claude Code on the
+author's Arch + Hyprland + kitty rig, with the author steering: the brief was
+"redesign the startup animation into something even better", then "an emerging
+cross". Claude chose the parametric rose and the point-cloud/z-buffer/octant
+approach, iterated each piece against real kitty screenshots (an offline render
+looked clean while the live terminal streaked gold, which is how the
+`Grid.flush` style-reset bug was found and fixed), profiled it up to 60 fps,
+and wrote the tests and this documentation. The commits carry its
+`Co-Authored-By` trailer. The author is happy for people to know an AI made
+something this over-the-top for a terminal splash.
+
 ## Credits
 
 - [hyfetch](https://github.com/hykilpikonna/hyfetch) — inspiration for the
