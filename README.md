@@ -22,6 +22,46 @@ the hyfetch authors. No hyfetch code is used; crossfetch is written from
 scratch and drives [fastfetch](https://github.com/fastfetch-cli/fastfetch) for
 the system-info side.
 
+## The opening animation — `silk`
+
+`bin/silk` is what plays when a terminal opens: a full-screen piece in the
+alternate buffer, faded in and out, gone on any key. Since 2026-09-07 the
+default is **bloom** — a rose, modelled in 3D from a spiral of scalloped,
+curling petals, that opens from a closed bud and keeps slowly turning — and
+its sibling **cross** is a Latin cross cast in gold rising out of a bank of
+darkness, top first, foot last, then holding to catch the light.
+
+![bloom — the rose](docs/screenshots/bloom.png)
+
+![cross — the gold cross rising](docs/screenshots/cross.png)
+
+Both are drawn by one small software renderer: the surface is sampled by
+area into tens of thousands of points, lit by a warm key light, a rim light
+and a specular glint, painted far-to-near through a z-buffer into 2×4
+sub-cells, and each terminal cell is then reduced to its two most telling
+colours (bright side as foreground, dark side as background) on Unicode 16
+*octant* block glyphs — so a shaded surface actually reads as a surface.
+Needs `numpy`; a terminal that draws octants natively (kitty ≥ 0.40, foot,
+ghostty, WezTerm) looks best. Four flatter braille/octant pieces ship too:
+`silk` (ribbons in a flow field), `marble` (mathematical marbling), `ridge`
+(stacked ridgelines), `loom` (a precessing knot).
+
+```
+silk [bloom|cross|silk|marble|ridge|loom|any|cycle] [secs]
+SILK_MODE=cross silk            # a different piece
+silk cycle                      # rotate through them, one per launch
+SILK_TIMEOUT=0 silk             # stay until a key is pressed
+```
+
+| Variable | Meaning |
+|---|---|
+| `SILK_MODE` | which piece (default `bloom`); `any` random, `cycle` round-robin |
+| `SILK_TIMEOUT` | seconds before auto-exit; falls back to `CROSS_TIMEOUT` (0 = until keypress) |
+| `SILK_FPS` | frame-rate ceiling (falls back to `CROSS_FPS`, default 60) |
+| `SILK_TEXT` | optional caption faded in at the centre |
+| `SILK_STATS` | print the achieved fps to stderr on exit |
+| `NO_COLOR` | do nothing at all |
+
 ## Screenshots
 
 *The fetch view — specs beside the glowing Chi-Rho, colors following the
@@ -118,12 +158,13 @@ Bethlehem, dove, crown of thorns, skull, Kali dragon (`crossfetch --logo <emblem
 ```sh
 git clone https://github.com/DAEMON-404/crossfetch.git ~/.config/crossfetch
 install -m 755 ~/.config/crossfetch/bin/crossfetch  ~/.local/bin/crossfetch
+install -m 755 ~/.config/crossfetch/bin/silk        ~/.local/bin/silk
 install -m 644 ~/.config/crossfetch/bin/liturgy.py  ~/.local/bin/liturgy.py
 install -m 644 ~/.config/crossfetch/bin/ricefx.py   ~/.local/bin/ricefx.py
 install -m 644 ~/.config/crossfetch/bin/presets.py  ~/.local/bin/presets.py
 ```
 
-Requires Python 3. A truecolor terminal is recommended; 256-color terminals
+Requires Python 3 (`silk`'s 3D pieces also want `numpy`). A truecolor terminal is recommended; 256-color terminals
 work too via `--color-mode 8bit` (the Linux console and `screen` are detected
 and downgraded automatically). `fastfetch` is optional but is what
 `--fetch` and `--sync-fastfetch` are built around.
@@ -202,6 +243,13 @@ export CROSS_GLOW="1.6"
 
 ### Shell integration
 
+The opening animation is one line in `~/.zshrc`, guarded so it never runs in
+scripts or pipes (silk itself also refuses to draw when stdout is not a tty):
+
+```sh
+[[ -o interactive && -t 1 ]] && silk          # bloom by default, 3 s, any key skips
+```
+
 A zsh startup block regenerates the logo files and the themed fastfetch config
 once per day (or whenever `RICEFX_THEME` changes), tracked by a marker in
 `~/.local/state/crossfetch/last-render` — so the static art follows the
@@ -213,7 +261,9 @@ liturgical season with zero launch-time cost.
 pytest tests -q
 ```
 
-Covers the Easter computus against known dates (2024–2030), season boundaries,
+Covers `silk` (mode registry, the 256-glyph octant table, cycle state, every
+scene drawing off-screen, fade-out clearing, the flush style-reset rule, the
+no-tty no-op) and, for crossfetch, the Easter computus against known dates (2024–2030), season boundaries,
 feast hits and misses, theme-table completeness, emblem mask geometry, the
 feast one-shot gate, a byte-identical round-trip of the fastfetch template
 against a committed fixture — and, for the 2.1 layer: preset resolution and
