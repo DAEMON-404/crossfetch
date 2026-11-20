@@ -13,17 +13,22 @@ import shutil
 import socket
 import subprocess
 import sys
+import textwrap
 import time
 import unicodedata
+from datetime import date
 from pathlib import Path
 
-VERSION = "3.0.0"
-INK = dict(iris="c4a7e7", love="eb6f92", rose="ebbcba", gold="fabd2f",
-           foam="9ccfd8", text="ebdbb2", muted="a89984", dim="3c3836", pine="83a598")
+from crossfetch_calendar import FEASTS, calendar_day
+
+VERSION = "3.1.0"
+INK = {"iris": "c4a7e7", "love": "eb6f92", "rose": "ebbcba", "gold": "fabd2f",
+           "foam": "9ccfd8", "text": "ebdbb2", "muted": "a89984", "dim": "3c3836", "pine": "83a598",
+           "snow": "fff8ea", "scarlet": "f36c74", "evergreen": "78c499"}
 RESET = "\033[0m"
-ICON = dict(os="" if sys.platform == "darwin" else "" if os.name == "nt" else "",
-            host="󰌢", chip="", memory="󰍛", disk="󰋊", battery="󰁹", shell="",
-            term="󰆍", pkgs="󰏖", ip="󰩟", uptime="󰔟", age="󱦟")
+ICON = {"os": "" if sys.platform == "darwin" else "" if os.name == "nt" else "",
+            "host": "󰌢", "chip": "", "memory": "󰍛", "disk": "󰋊", "battery": "󰁹", "shell": "",
+            "term": "󰆍", "pkgs": "󰏖", "ip": "󰩟", "uptime": "󰔟", "age": "󱦟"}
 
 
 def paint(s, role, color):
@@ -54,7 +59,7 @@ def mac_stats():
                     "hw.memsize", "kern.boottime").splitlines():
         name, _, value = line.partition(":")
         data[name] = value.strip()
-    stats = dict(host=data.get("hw.model"), chip=data.get("machdep.cpu.brand_string"))
+    stats = {"host": data.get("hw.model"), "chip": data.get("machdep.cpu.brand_string")}
     cores = run("/usr/sbin/sysctl", "-n", "hw.perflevel0.physicalcpu",
                 "hw.perflevel1.physicalcpu").splitlines()
     if stats["chip"] and len(cores) == 2 and all(n.isdigit() for n in cores):
@@ -64,7 +69,7 @@ def mac_stats():
         stats["uptime"] = time.time() - int(boot[1])
     vm = run("/usr/bin/vm_stat")
     page = re.search(r"page size of (\d+)", vm)
-    pages = re.findall(r"^(?:Pages active|Pages wired down|Pages occupied by compressor):\s+(\d+)", vm, re.M)
+    pages = re.findall(r"^(?:Pages active|Pages wired down|Pages occupied by compressor):\s+(\d+)", vm, re.MULTILINE)
     if page and pages and data.get("hw.memsize", "").isdigit():
         stats["memory"] = (int(page[1]) * sum(map(int, pages)), int(data["hw.memsize"]))
     battery = run("/usr/bin/pmset", "-g", "batt")
@@ -94,12 +99,12 @@ def linux_stats():
         key, _, value = line.partition("=")
         osinfo[key] = value.strip('"')
     cpuinfo = read("/proc/cpuinfo")
-    cpu = re.search(r"^(?:model name|Hardware)\s*:\s*(.+)", cpuinfo, re.M)
-    stats = dict(os=osinfo.get("PRETTY_NAME") or "Linux",
-                 host=read("/sys/devices/virtual/dmi/id/product_name") or
+    cpu = re.search(r"^(?:model name|Hardware)\s*:\s*(.+)", cpuinfo, re.MULTILINE)
+    stats = {"os": osinfo.get("PRETTY_NAME") or "Linux",
+                 "host": read("/sys/devices/virtual/dmi/id/product_name") or
                       read("/proc/device-tree/model").rstrip("\0"),
-                 chip=cpu[1] if cpu else platform.machine())
-    mem = dict(re.findall(r"^(\w+):\s+(\d+) kB", read("/proc/meminfo"), re.M))
+                 "chip": cpu[1] if cpu else platform.machine()}
+    mem = dict(re.findall(r"^(\w+):\s+(\d+) kB", read("/proc/meminfo"), re.MULTILINE))
     if "MemAvailable" in mem and "MemTotal" in mem:
         total = int(mem["MemTotal"]) * 1024
         stats["memory"] = total - int(mem["MemAvailable"]) * 1024, total
@@ -213,19 +218,26 @@ def fit(text, limit):
     return text
 
 
-def panel(stats, width, color, icons):
+def panel(stats, width, color, icons, accents=()):
     a, b = (clean(part) for part in stats["title"])
     heading = a + "@" + b
     if len(heading) <= width:
-        heading = paint(a, "iris", color) + paint("@", "muted", color) + paint(b, "gold", color)
+        heading = paint(a, accents[0] if accents else "iris", color) + paint("@", "muted", color) + paint(b, accents[-1] if accents else "gold", color)
     else:
         heading = fit(heading, width)
-    accents = ("iris", "love", "rose", "gold", "foam")
-    rule = "".join(paint("━━━━"[:max(0, min(4, width - i * 4))], role, color)
-                   for i, role in enumerate(accents))
+    row_roles = ("iris", "iris", "love", "love", "rose", "rose",
+                 "gold", "gold", "gold", "foam", "foam", "foam")
+    if accents:
+        row_roles = tuple(accents[(i // 2) % len(accents)] for i in range(len(ICON)))
+    swatches = accents or ("iris", "love", "rose", "gold", "foam", "pine")
+    accents = accents or swatches[:5]
+    rule = ""
+    for i, role in enumerate(accents):
+        start = i * 20 // len(accents)
+        end = min(width, (i + 1) * 20 // len(accents))
+        rule += paint("━" * max(0, end - start), role, color)
     lines = [heading, rule + paint("╌" * max(0, min(22, width - 20)), "muted", color)]
-    for key, role in zip(ICON, ("iris", "iris", "love", "love", "rose", "rose",
-                                "gold", "gold", "gold", "foam", "foam", "foam")):
+    for key, role in zip(ICON, row_roles):
         value = stats.get(key)
         if value is None or value == "":
             continue
@@ -256,22 +268,60 @@ def panel(stats, width, color, icons):
             space -= 13
         lines.append(paint(fit(label, width), role, color) + bar + paint(fit(clean(value), space), "text", color))
     if color:
-        lines.extend(("", "  ".join(paint("●", role, True) for role in (*accents, "pine"))
+        lines.extend(("", "  ".join(paint("●", role, True) for role in swatches)
                       if width >= 16 else ""))
     return lines
 
 
-def asset_path():
-    bundled = Path(__file__).resolve().parent.parent / "assets" / "eclipse.gz"
+def asset_path(name="eclipse.gz"):
+    bundled = Path(__file__).resolve().parent.parent / "assets" / name
     if bundled.is_file():
         return bundled
     cfg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return cfg / "crossfetch" / "assets" / "eclipse.gz"
+    return cfg / "crossfetch" / "assets" / name
 
 
-def frames():
-    with gzip.open(asset_path(), "rt", encoding="utf-8") as stream:
+def frames(holiday=None):
+    name = f"holidays/{holiday}.gz" if holiday else "eclipse.gz"
+    with gzip.open(asset_path(name), "rt", encoding="utf-8") as stream:
         return [frame.split("\n") for frame in stream.read().rstrip("\n").split("\n\x1e\n")]
+
+
+def daily_verse(day):
+    lines = asset_path("verses.txt").read_text(encoding="utf-8").splitlines()
+    return lines[day.timetuple().tm_yday % len(lines)]
+
+
+def print_verse(day, holiday, season, accents, width, color):
+    quote = FEASTS[holiday].verse if holiday else daily_verse(day)
+    words, reference = quote.rsplit(" — ", 1)
+    label = FEASTS[holiday].name if holiday else season
+    width = max(1, min(width, 86))
+    primary = accents[0] if accents else "iris"
+    secondary = accents[-1] if accents else "foam"
+    for line in textwrap.wrap("“" + words + "”", width):
+        print(paint(line, "text", color))
+    for line in textwrap.wrap("— " + reference + ("  ·  " + label if label else ""), width):
+        print(paint(line, secondary if not label else primary, color))
+
+
+def first_holiday_play(holiday, year):
+    """Claim this year's automatic showing. Parallel shells share the marker."""
+    if os.environ.get("XDG_STATE_HOME"):
+        state = Path(os.environ["XDG_STATE_HOME"])
+    elif os.name == "nt":
+        state = Path(os.environ["LOCALAPPDATA"])
+    else:
+        state = Path.home() / ".local" / "state"
+    folder = state / "crossfetch" / "holidays"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{year}-{holiday}").touch(exist_ok=False)
+    except FileExistsError:
+        return False
+    except OSError:
+        pass  # A read-only home can still show the scene.
+    return True
 
 
 @contextlib.contextmanager
@@ -295,7 +345,7 @@ def keyboard():
             termios.tcsetattr(fd, termios.TCSANOW, previous)
 
 
-def play(art, rows, loops, size):
+def play(art, rows, loops, size, fps=30):
     def redraw(frame):
         sys.stdout.write(f"\033[{rows}A\r" + "\n\r".join(" " + row for row in frame)
                          + f"\033[{rows - len(frame) + 1}B\r")
@@ -310,7 +360,7 @@ def play(art, rows, loops, size):
                     break
                 i += 1
                 redraw(art[i % len(art)])
-                time.sleep(1 / 30)
+                time.sleep(1 / fps)
         finally:
             if shutil.get_terminal_size() == size:
                 redraw(art[0])
@@ -318,12 +368,26 @@ def play(art, rows, loops, size):
             sys.stdout.flush()
 
 
+def compact_intro(art, loops, size):
+    """Give the feast its own canvas, then return to the compact dashboard."""
+    sys.stdout.write("\033[?1049h\033[H")
+    try:
+        for line in art[0]:
+            print(" " + line)
+        play(art, len(art[0]), loops, size, fps=24)
+    finally:
+        sys.stdout.write("\033[?1049l")
+        sys.stdout.flush()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     view = parser.add_mutually_exclusive_group()
-    view.add_argument("--logo", action="store_true", help="show the eclipse on its own")
+    view.add_argument("--logo", action="store_true", help="show the day’s artwork on its own")
     view.add_argument("--compact", action="store_true", help="show system stats without the art column")
     view.add_argument("--fetch", action="store_true", help="show the dashboard (default)")
+    view.add_argument("--verse", action="store_true", help="show only the Bible verse and reference")
+    parser.add_argument("--holiday", "--feast", choices=sorted(FEASTS), help="preview or replay a feast day")
     parser.add_argument("--static", action="store_true", help="skip the animation")
     parser.add_argument("--private", action="store_true", help="hide login, hostname and local IP")
     parser.add_argument("--plain", action="store_true", help="use text labels without Nerd Font icons")
@@ -343,13 +407,41 @@ def main():
         mode = ctypes.c_uint32()
         color = bool(kernel.GetConsoleMode(handle, ctypes.byref(mode)) and
                      kernel.SetConsoleMode(handle, mode.value | 4))
+    today = date.today()
+    holiday, season, accents = calendar_day(today)
+    holiday = args.holiday or holiday
+    if holiday:
+        accents = FEASTS[holiday].accents
+    text_width = size.columns - 1 if tty_out else 86
+    if args.verse:
+        print_verse(today, holiday, season, accents, text_width, color)
+        return 0
     if args.logo and (not color or size.columns < 39):
-        print("    .-\"\"-.\n  .'      '.\n (    ●     )\n  '.      .'\n    '-..-'")
+        if holiday:
+            print(FEASTS[holiday].name)
+        else:
+            print("    .-\"\"-.\n  .'      '.\n (    ●     )\n  '.      .'\n    '-..-'")
         return 0
     show_art = args.logo or (color and not args.compact and size.columns >= 88)
-    art = frames() if show_art else []
-    width = max(1, size.columns - (41 if show_art else 1)) if tty_out else 200
-    info = [] if args.logo else panel(collect(args.private), width, color, color and not args.plain)
+    panel_width = max(1, size.columns - (41 if show_art else 1)) if tty_out else 200
+    info = []
+    if not args.logo:
+        stats = collect(args.private)
+        if args.private and holiday:
+            stats["title"] = ("crossfetch", holiday)
+        info = panel(stats, panel_width, color, color and not args.plain, accents)
+    can_move = color and not args.static and size.columns >= 39 and size.lines > 19
+    loops = args.loops if args.loops or sys.stdin.isatty() else 1
+    animate_feast = False
+    if holiday and can_move and (not show_art or size.lines > max(19, len(info) + 2)):
+        if args.holiday or args.logo:
+            animate_feast = True
+        elif sys.stdin.isatty():
+            animate_feast = first_holiday_play(holiday, today.year)
+    art = frames(holiday) if show_art or animate_feast else []
+    if animate_feast and not show_art:
+        compact_intro(art, loops, size)
+        art = []
     if show_art and info:
         info = ["", ""] + info
     rows = max(len(info), len(art[0]) if art else 0)
@@ -361,15 +453,19 @@ def main():
                 left += "   "
         print(left + (info[i] if i < len(info) else ""))
     sys.stdout.flush()
-    if art and not args.static and tty_out and size.lines > rows and size.columns >= 39:
-        loops = args.loops if args.loops or sys.stdin.isatty() else 1
-        play(art, rows, loops, size)
+    if art and can_move and size.lines > rows and (not holiday or animate_feast):
+        play(art, rows, loops, size, fps=24 if holiday else 30)
+    if not args.logo:
+        print()
+        print_verse(today, holiday, season, accents, text_width, color)
     return 0
 
 
 if __name__ == "__main__":
     try:
-        sys.exit(main())
+        status = main()
+        sys.stdout.flush()
+        sys.exit(status)
     except BrokenPipeError:
         sys.stdout = None
     except KeyboardInterrupt:

@@ -2,9 +2,9 @@
 """Install Crossfetch for the current user."""
 import argparse
 import os
-from pathlib import Path
 import shutil
 import tempfile
+from pathlib import Path
 
 
 def install(source, destination, mode):
@@ -30,7 +30,10 @@ def main():
     root = Path(__file__).resolve().parent
     cfg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     cli = args.bin_dir / ("crossfetch.py" if windows else "crossfetch")
-    install(root / "assets/eclipse.gz", cfg / "crossfetch/assets/eclipse.gz", 0o644)
+    for asset in sorted((root / "assets").rglob("*")):
+        if asset.is_file():
+            install(asset, cfg / "crossfetch" / asset.relative_to(root), 0o644)
+    install(root / "bin/crossfetch_calendar.py", args.bin_dir / "crossfetch_calendar.py", 0o644)
     install(root / "bin/crossfetch", cli, 0o755)
     if windows:
         install(root / "bin/crossfetch.cmd", args.bin_dir / "crossfetch.cmd", 0o755)
