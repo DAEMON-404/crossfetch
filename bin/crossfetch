@@ -362,7 +362,8 @@ def main():
         print(left + (info[i] if i < len(info) else ""))
     sys.stdout.flush()
     if art and not args.static and tty_out and size.lines > rows and size.columns >= 39:
-        play(art, rows, args.loops, size)
+        loops = args.loops if args.loops or sys.stdin.isatty() else 1
+        play(art, rows, loops, size)
     return 0
 
 
