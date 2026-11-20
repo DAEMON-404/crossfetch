@@ -12,6 +12,8 @@ class Feast(NamedTuple):
 
 
 FEASTS = {
+    "st-andrew": Feast("St Andrew the Apostle · Scotland", ("saltire", "snow"), "Follow me, and I will make you fishers of men. — Matthew 4:19"),
+    "st-george": Feast("St George the Martyr · England", ("crossred", "snow"), "Be thou faithful unto death, and I will give thee a crown of life. — Revelation 2:10"),
     "christmas": Feast(
         "Christmas",
         ("snow", "scarlet", "evergreen"),
@@ -63,14 +65,14 @@ def easter(year):
     return date(year, month, day + 1)
 
 
+PATRONS = {(11, 30): "st-andrew", (4, 23): "st-george"}
+
+
 def calendar_day(day):
     """Return the feast key (if any), season name and season accents."""
     pascha = easter(day.year)
     offset = (day - pascha).days
-    feast = {(12, 25): "christmas", (1, 6): "epiphany", (11, 1): "all-saints"}.get(
-        (day.month, day.day)
-    )
-    feast = feast or {
+    feast = {
         -46: "ash-wednesday",
         -7: "palm-sunday",
         -2: "good-friday",
@@ -78,6 +80,8 @@ def calendar_day(day):
         39: "ascension",
         49: "pentecost",
     }.get(offset)
+    feast = feast or {(12, 25): "christmas", (1, 6): "epiphany", (11, 1): "all-saints"}.get((day.month, day.day))
+    feast = feast or PATRONS.get((day.month, day.day))
     # The first Sunday of Advent falls between November 27 and December 3.
     nov27 = date(day.year, 11, 27)
     advent = nov27 + timedelta(days=(6 - nov27.weekday()) % 7)

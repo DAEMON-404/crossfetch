@@ -33,7 +33,8 @@ def main():
     for asset in sorted((root / "assets").rglob("*")):
         if asset.is_file():
             install(asset, cfg / "crossfetch" / asset.relative_to(root), 0o644)
-    install(root / "bin/crossfetch_calendar.py", args.bin_dir / "crossfetch_calendar.py", 0o644)
+    for module in sorted((root / "bin").glob("crossfetch_*.py")):
+        install(module, args.bin_dir / module.name, 0o644)
     install(root / "bin/crossfetch", cli, 0o755)
     if windows:
         install(root / "bin/crossfetch.cmd", args.bin_dir / "crossfetch.cmd", 0o755)

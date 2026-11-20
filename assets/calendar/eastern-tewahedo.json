@@ -1,0 +1,87 @@
+{
+  "Ethiopian Orthodox Tewahedo": {
+    "fixed": {
+      "01-01": ["St John the Baptist (Qidus Yohannes)", "saint"],
+      "01-17": ["Meskel (Finding of the True Cross)", "feast"],
+      "01-21": ["Feast of the Mother of God", "marian"],
+      "02-05": ["St Gebre Menfes Kidus", "monastic"],
+      "02-14": ["St Aregawi", "monastic"],
+      "02-27": ["Medhane Alem (Saviour of the World)", "feast"],
+      "03-06": ["Consecration of the Church of Mary at Qusquam", "marian"],
+      "03-11": ["St Anna, mother of Mary", "saint"],
+      "03-12": ["Archangel Michael", "feast"],
+      "03-15": ["Beginning of the Fast of the Prophets", "feast"],
+      "03-21": ["Hidar Tsion (Mary of Zion)", "marian"],
+      "03-26": ["St Habte Mariam", "monastic"],
+      "04-03": ["Presentation of Mary in the Temple", "marian"],
+      "04-08": ["Birth of St Kiros", "monastic"],
+      "04-19": ["Archangel Gabriel", "feast"],
+      "04-24": ["Birth of St Tekle Haymanot", "monastic"],
+      "05-11": ["Timkat (Baptism of Christ)", "epiphany"],
+      "05-12": ["Wedding at Cana", "feast"],
+      "05-15": ["Sts Cyriacus and Julitta", "martyr"],
+      "05-21": ["Dormition of Mary", "marian"],
+      "06-16": ["Kidane Mehret (Covenant of Mercy)", "marian"],
+      "06-23": ["St George the Great Martyr", "st-george"],
+      "07-05": ["Repose of St Gebre Menfes Kidus", "monastic"],
+      "08-23": ["St George the Great Martyr", "st-george"],
+      "09-01": ["Birth of Mary", "marian"],
+      "09-26": ["Birth of St Habte Mariam", "monastic"],
+      "10-12": ["Archangel Michael", "feast"],
+      "10-30": ["Birth of John the Baptist", "saint"],
+      "11-05": ["Martyrdom of the Apostles Peter and Paul", "apostle"],
+      "11-08": ["Repose of St Kiros", "monastic"],
+      "11-19": ["Archangel Gabriel", "feast"],
+      "11-25": ["Consecration of the Church of St Mercurius", "martyr"],
+      "12-01": ["Beginning of the Fast of the Assumption", "marian"],
+      "12-07": ["Annunciation to St Joachim", "marian"],
+      "12-13": ["Debre Tabor (Transfiguration of Christ)", "feast"],
+      "12-16": ["Filseta (Assumption of Mary)", "marian"],
+      "13-03": ["Archangel Raphael", "feast"]
+    },
+    "monthly": {
+      "7": ["Monthly commemoration of the Holy Trinity", "feast"],
+      "12": ["Monthly commemoration of Archangel Michael", "feast"],
+      "16": ["Monthly commemoration of the Covenant of Mercy", "marian"],
+      "21": ["Monthly commemoration of the Mother of God", "marian"],
+      "27": ["Monthly commemoration of the Crucifixion", "feast"],
+      "29": ["Monthly commemoration of the Nativity", "feast"]
+    },
+    "pascha": {
+      "-69": ["Beginning of the Fast of Nineveh", "feast"],
+      "-55": ["Beginning of the Great Fast", "feast"],
+      "-7": ["Hosanna (Palm Sunday)", "palm-sunday"],
+      "-3": ["Holy Thursday", "feast"],
+      "-2": ["Siklet (Good Friday)", "good-friday"],
+      "0": ["Fasika (Resurrection of Christ)", "easter"],
+      "39": ["Ascension of Christ", "ascension"],
+      "49": ["Pentecost", "pentecost"],
+      "50": ["Beginning of the Apostles’ Fast", "apostle"]
+    },
+    "nativity": ["Genna (Nativity of Christ)", "christmas"]
+  },
+  "Eritrean Orthodox Tewahdo": {
+    "fixed": {
+      "01-01": ["St John the Baptist (Qidus Yohanes)", "saint"],
+      "01-17": ["Mesqel (Finding of the True Cross)", "feast"],
+      "03-15": ["Beginning of the Fast of the Prophets", "feast"],
+      "05-10": ["Gehade Timqet (Eve of Epiphany)", "feast"],
+      "05-11": ["Timqet (Baptism of Christ)", "epiphany"],
+      "12-01": ["Beginning of the Fast of the Assumption", "marian"],
+      "12-13": ["Debre Tabor (Transfiguration of Christ)", "feast"]
+    },
+    "monthly": {},
+    "pascha": {
+      "-69": ["Beginning of the Fast of Nineveh", "feast"],
+      "-55": ["Beginning of the Great Fast", "feast"],
+      "-7": ["Hosa’ina (Palm Sunday)", "palm-sunday"],
+      "-3": ["Misiete Hamus (Holy Thursday)", "feast"],
+      "-2": ["Arbi Siqlet (Good Friday)", "good-friday"],
+      "0": ["Tinsa’ie (Resurrection of Christ)", "easter"],
+      "39": ["Irget (Ascension of Christ)", "ascension"],
+      "49": ["Peraqlitos (Pentecost)", "pentecost"],
+      "50": ["Beginning of the Apostles’ Fast", "apostle"]
+    },
+    "nativity": ["Lidet (Nativity of Christ)", "christmas"]
+  }
+}

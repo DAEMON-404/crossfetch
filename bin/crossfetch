@@ -6,6 +6,7 @@ import contextlib
 import ctypes
 import getpass
 import gzip
+import hashlib
 import os
 import platform
 import re
@@ -20,11 +21,13 @@ from datetime import date
 from pathlib import Path
 
 from crossfetch_calendar import FEASTS, calendar_day
+from crossfetch_observances import CALENDARS, day_entries, featured, featured_key, find_entries, highlight, preview
 
-VERSION = "3.1.0"
+VERSION = "3.2.0"
 INK = {"iris": "c4a7e7", "love": "eb6f92", "rose": "ebbcba", "gold": "fabd2f",
            "foam": "9ccfd8", "text": "ebdbb2", "muted": "a89984", "dim": "3c3836", "pine": "83a598",
            "snow": "fff8ea", "scarlet": "f36c74", "evergreen": "78c499"}
+INK.update(saltire="64adf2", crossred="f76370")
 RESET = "\033[0m"
 ICON = {"os": "" if sys.platform == "darwin" else "" if os.name == "nt" else "",
             "host": "󰌢", "chip": "", "memory": "󰍛", "disk": "󰋊", "battery": "󰁹", "shell": "",
@@ -292,10 +295,17 @@ def daily_verse(day):
     return lines[day.timetuple().tm_yday % len(lines)]
 
 
-def print_verse(day, holiday, season, accents, width, color):
-    quote = FEASTS[holiday].verse if holiday else daily_verse(day)
+def print_verse(day, entry, season, accents, width, color):
+    quote = FEASTS[entry.art].verse if entry and entry.art in FEASTS else daily_verse(day)
+    if entry:
+        baptism = ("baptism of christ", "baptism of our lord", "baptism of the lord", "timkat", "timqet")
+        eastern_epiphany = entry.art == "epiphany" and "Orthodox" in entry.source
+        if eastern_epiphany or any(title in entry.name.casefold() for title in baptism):
+            quote = "Thou art my beloved Son, in whom I am well pleased. — Mark 1:11"
     words, reference = quote.rsplit(" — ", 1)
-    label = FEASTS[holiday].name if holiday else season
+    label = entry.name if entry else season
+    if entry and entry.source != "Featured calendar":
+        label += " · " + entry.source.split(" · ", 1)[0]
     width = max(1, min(width, 86))
     primary = accents[0] if accents else "iris"
     secondary = accents[-1] if accents else "foam"
@@ -387,7 +397,12 @@ def main():
     view.add_argument("--compact", action="store_true", help="show system stats without the art column")
     view.add_argument("--fetch", action="store_true", help="show the dashboard (default)")
     view.add_argument("--verse", action="store_true", help="show only the Bible verse and reference")
-    parser.add_argument("--holiday", "--feast", choices=sorted(FEASTS), help="preview or replay a feast day")
+    view.add_argument("--list", "--observances", action="store_true", help="list every match on the chosen date")
+    view.add_argument("--find", metavar="TEXT", help="search this calendar year by name or region")
+    parser.add_argument("--date", type=date.fromisoformat, metavar="YYYY-MM-DD", help="preview a local calendar date")
+    parser.add_argument("--calendar", choices=CALENDARS, default=os.environ.get("CROSSFETCH_CALENDAR", "all"),
+                        help="select a tradition (default: all; set CROSSFETCH_CALENDAR to remember)")
+    parser.add_argument("--holiday", "--feast", metavar="NAME", help="preview the eclipse or a feast name or key from --list")
     parser.add_argument("--static", action="store_true", help="skip the animation")
     parser.add_argument("--private", action="store_true", help="hide login, hostname and local IP")
     parser.add_argument("--plain", action="store_true", help="use text labels without Nerd Font icons")
@@ -407,18 +422,55 @@ def main():
         mode = ctypes.c_uint32()
         color = bool(kernel.GetConsoleMode(handle, ctypes.byref(mode)) and
                      kernel.SetConsoleMode(handle, mode.value | 4))
-    today = date.today()
-    holiday, season, accents = calendar_day(today)
-    holiday = args.holiday or holiday
-    if holiday:
-        accents = FEASTS[holiday].accents
+    today = args.date or date.today()
+    assets = asset_path().parent
+    if args.calendar not in CALENDARS:
+        parser.error("unknown CROSSFETCH_CALENDAR value: " + args.calendar)
+    if args.holiday is not None and (args.find is not None or args.list):
+        parser.error("--holiday selects one scene; use --find or --list on its own")
+    if args.find is not None:
+        count = 0
+        try:
+            for stamp, entry in find_entries(today.year, args.find, assets, args.calendar):
+                print(f"{stamp}  {entry.name}  [{entry.source}]")
+                count += 1
+        except ValueError as exc:
+            parser.error(str(exc))
+        if not count:
+            print(f"No matching Christian observance in {today.year}.")
+        return 0
+    eclipse = (args.holiday or "").strip().casefold() == "eclipse"
+    requested = featured_key(args.holiday)
+    entries = [] if requested or eclipse else day_entries(today, assets, args.calendar)
+    if args.list:
+        print(f"{today} · {len(entries)} calendar entries")
+        for entry in entries:
+            print(f"{entry.name}  [{entry.source}]  {entry.key}")
+        return 0
+    try:
+        if eclipse:
+            entry = None
+        elif requested:
+            entry = featured(requested)
+        elif args.holiday is not None:
+            entry = preview(args.holiday, today, entries, assets, args.calendar)
+        else:
+            entry = highlight(today, entries)
+    except ValueError as exc:
+        parser.error(str(exc))
+    season, accents = calendar_day(today)[1:] if args.calendar in ("all", "featured", "catholic", "anglican", "lutheran") else ("", ())
+    if eclipse:
+        season, accents = "", ()
+    holiday = entry.art if entry else None
+    if entry:
+        accents = entry.accents
     text_width = size.columns - 1 if tty_out else 86
     if args.verse:
-        print_verse(today, holiday, season, accents, text_width, color)
+        print_verse(today, entry, season, accents, text_width, color)
         return 0
     if args.logo and (not color or size.columns < 39):
         if holiday:
-            print(FEASTS[holiday].name)
+            print(entry.name)
         else:
             print("    .-\"\"-.\n  .'      '.\n (    ●     )\n  '.      .'\n    '-..-'")
         return 0
@@ -434,10 +486,16 @@ def main():
     loops = args.loops if args.loops or sys.stdin.isatty() else 1
     animate_feast = False
     if holiday and can_move and (not show_art or size.lines > max(19, len(info) + 2)):
-        if args.holiday or args.logo:
+        if args.holiday or args.date or args.logo:
             animate_feast = True
         elif sys.stdin.isatty():
-            animate_feast = first_holiday_play(holiday, today.year)
+            marker = holiday
+            if entry.source != "Featured calendar":
+                # Two different saints can share art, and churches can keep a
+                # feast on different civil dates in the same year.
+                identity = (entry.name + "|" + entry.source).encode("utf-8")
+                marker = f"{today:%m-%d}-{hashlib.sha256(identity).hexdigest()[:16]}"
+            animate_feast = first_holiday_play(marker, today.year)
     art = frames(holiday) if show_art or animate_feast else []
     if animate_feast and not show_art:
         compact_intro(art, loops, size)
@@ -457,7 +515,7 @@ def main():
         play(art, rows, loops, size, fps=24 if holiday else 30)
     if not args.logo:
         print()
-        print_verse(today, holiday, season, accents, text_width, color)
+        print_verse(today, entry, season, accents, text_width, color)
     return 0
 
 
