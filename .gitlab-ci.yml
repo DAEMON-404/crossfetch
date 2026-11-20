@@ -1,0 +1,4 @@
+test:
+  image: python:3.13-slim
+  script:
+    - python -m unittest discover -s tests -v
