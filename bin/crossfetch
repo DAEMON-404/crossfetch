@@ -1,0 +1,532 @@
+#!/usr/bin/env python3
+# daemon-tool
+"""The Gruvpine eclipse dashboard."""
+import argparse
+import contextlib
+import ctypes
+import getpass
+import gzip
+import hashlib
+import os
+import platform
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import textwrap
+import time
+import unicodedata
+from datetime import date
+from pathlib import Path
+
+from crossfetch_calendar import FEASTS, calendar_day
+from crossfetch_observances import CALENDARS, day_entries, featured, featured_key, find_entries, highlight, preview
+
+VERSION = "3.2.0"
+INK = {"iris": "c4a7e7", "love": "eb6f92", "rose": "ebbcba", "gold": "fabd2f",
+           "foam": "9ccfd8", "text": "ebdbb2", "muted": "a89984", "dim": "3c3836", "pine": "83a598",
+           "snow": "fff8ea", "scarlet": "f36c74", "evergreen": "78c499"}
+INK.update(saltire="64adf2", crossred="f76370")
+RESET = "\033[0m"
+ICON = {"os": "" if sys.platform == "darwin" else "" if os.name == "nt" else "",
+            "host": "󰌢", "chip": "", "memory": "󰍛", "disk": "󰋊", "battery": "󰁹", "shell": "",
+            "term": "󰆍", "pkgs": "󰏖", "ip": "󰩟", "uptime": "󰔟", "age": "󱦟"}
+
+
+def paint(s, role, color):
+    if not color:
+        return s
+    r, g, b = bytes.fromhex(INK[role])
+    return f"\033[38;2;{r};{g};{b}m{s}{RESET}"
+
+
+def run(*cmd):
+    try:
+        return subprocess.run(cmd, text=True, errors="replace", capture_output=True,
+                              timeout=1, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def read(path):
+    try:
+        return Path(path).read_text(errors="replace").strip()
+    except OSError:
+        return ""
+
+
+def mac_stats():
+    data = {}
+    for line in run("/usr/sbin/sysctl", "hw.model", "machdep.cpu.brand_string",
+                    "hw.memsize", "kern.boottime").splitlines():
+        name, _, value = line.partition(":")
+        data[name] = value.strip()
+    stats = {"host": data.get("hw.model"), "chip": data.get("machdep.cpu.brand_string")}
+    cores = run("/usr/sbin/sysctl", "-n", "hw.perflevel0.physicalcpu",
+                "hw.perflevel1.physicalcpu").splitlines()
+    if stats["chip"] and len(cores) == 2 and all(n.isdigit() for n in cores):
+        stats["chip"] += f" ({cores[0]}P + {cores[1]}E)"
+    boot = re.search(r"sec = (\d+)", data.get("kern.boottime", ""))
+    if boot:
+        stats["uptime"] = time.time() - int(boot[1])
+    vm = run("/usr/bin/vm_stat")
+    page = re.search(r"page size of (\d+)", vm)
+    pages = re.findall(r"^(?:Pages active|Pages wired down|Pages occupied by compressor):\s+(\d+)", vm, re.MULTILINE)
+    if page and pages and data.get("hw.memsize", "").isdigit():
+        stats["memory"] = (int(page[1]) * sum(map(int, pages)), int(data["hw.memsize"]))
+    battery = run("/usr/bin/pmset", "-g", "batt")
+    match = re.search(r"(\d+)%;\s*([^;\n]+)", battery)
+    if match:
+        stats["battery"] = int(match[1]), match[2].strip()
+    for path in ("/var/db/.AppleSetupDone", "/"):
+        try:
+            stats["age"] = max(0, int((time.time() - os.stat(path).st_birthtime) / 86400))
+            break
+        except OSError:
+            continue
+    prefix = Path(os.environ.get("HOMEBREW_PREFIX") or
+                  ("/opt/homebrew" if platform.machine() == "arm64" else "/usr/local"))
+    counts = []
+    for name, label in (("Cellar", "brew"), ("Caskroom", "cask")):
+        directory = prefix / name
+        if directory.is_dir():
+            counts.append(f"{sum(p.is_dir() and not p.name.startswith('.') for p in directory.iterdir())} ({label})")
+    stats["pkgs"] = ", ".join(counts)
+    return stats
+
+
+def linux_stats():
+    osinfo = {}
+    for line in read("/etc/os-release").splitlines():
+        key, _, value = line.partition("=")
+        osinfo[key] = value.strip('"')
+    cpuinfo = read("/proc/cpuinfo")
+    cpu = re.search(r"^(?:model name|Hardware)\s*:\s*(.+)", cpuinfo, re.MULTILINE)
+    stats = {"os": osinfo.get("PRETTY_NAME") or "Linux",
+                 "host": read("/sys/devices/virtual/dmi/id/product_name") or
+                      read("/proc/device-tree/model").rstrip("\0"),
+                 "chip": cpu[1] if cpu else platform.machine()}
+    mem = dict(re.findall(r"^(\w+):\s+(\d+) kB", read("/proc/meminfo"), re.MULTILINE))
+    if "MemAvailable" in mem and "MemTotal" in mem:
+        total = int(mem["MemTotal"]) * 1024
+        stats["memory"] = total - int(mem["MemAvailable"]) * 1024, total
+    uptime = read("/proc/uptime").split()
+    if uptime:
+        stats["uptime"] = float(uptime[0])
+    for device in sorted(Path("/sys/class/power_supply").glob("*")):
+        level = read(device / "capacity")
+        if read(device / "type") == "Battery" and level.isdigit():
+            stats["battery"] = int(level), read(device / "status")
+            break
+    installed = read("/var/lib/dpkg/status")
+    if installed:
+        stats["pkgs"] = f"{installed.count('Status: install ok installed')} (dpkg)"
+    elif Path("/var/lib/pacman/local").is_dir():
+        stats["pkgs"] = f"{sum(1 for _ in Path('/var/lib/pacman/local').glob('*/desc'))} (pacman)"
+    elif Path("/lib/apk/db/installed").is_file():
+        stats["pkgs"] = f"{sum(s.startswith('P:') for s in read('/lib/apk/db/installed').splitlines())} (apk)"
+    return stats
+
+
+def windows_stats():
+    import winreg
+
+    class Memory(ctypes.Structure):
+        _fields_ = [("length", ctypes.c_uint32), ("load", ctypes.c_uint32)] + [
+            (name, ctypes.c_uint64) for name in ("total", "available", "page", "free_page",
+                                                "virtual", "free_virtual", "extended")]
+    stats = {}
+    memory = Memory()
+    memory.length = ctypes.sizeof(memory)
+    if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(memory)):
+        stats["memory"] = memory.total - memory.available, memory.total
+    ticks = ctypes.windll.kernel32.GetTickCount64
+    ticks.restype = ctypes.c_uint64
+    stats["uptime"] = ticks() / 1000
+    for key, path, value in (("chip", r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString"),
+                             ("host", r"HARDWARE\DESCRIPTION\System\BIOS", "SystemProductName")):
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, path) as entry:
+                stats[key] = winreg.QueryValueEx(entry, value)[0].strip()
+        except OSError:
+            pass
+    return stats
+
+
+def local_ip():
+    if sys.platform == "darwin":
+        route = run("/sbin/route", "-n", "get", "default")
+        match = re.search(r"interface:\s+(\S+)", route)
+        if match:
+            return run("/usr/sbin/ipconfig", "getifaddr", match[1])
+    elif sys.platform.startswith("linux"):
+        match = re.search(r"\binet ([\d.]+)/", run("ip", "-o", "-4", "addr", "show", "scope", "global"))
+        if match:
+            return match[1]
+    elif os.name == "nt":
+        try:
+            return socket.gethostbyname(socket.gethostname())
+        except OSError:
+            pass
+    return ""
+
+
+def collect(private):
+    if sys.platform == "darwin":
+        stats = mac_stats()
+        stats["os"] = "macOS " + platform.mac_ver()[0]
+    elif sys.platform.startswith("linux"):
+        stats = linux_stats()
+    elif os.name == "nt":
+        stats = windows_stats()
+    else:
+        stats = {}
+    stats["os"] = f"{stats.get('os') or platform.system() + ' ' + platform.release()} {platform.machine()}"
+    stats["chip"] = stats.get("chip") or platform.processor() or platform.machine()
+    disk = shutil.disk_usage(Path.home().anchor or "/")
+    stats["disk"] = disk.total - disk.free, disk.total
+    shell = os.environ.get("SHELL") or os.environ.get("ComSpec", "")
+    stats["shell"] = Path(shell).name
+    stats["term"] = ("tmux" if os.environ.get("TMUX") else os.environ.get("TERM_PROGRAM") or
+                     ("Windows Terminal" if os.environ.get("WT_SESSION") else os.environ.get("TERM", "")))
+    if private:
+        stats["title"] = ("crossfetch", "eclipse")
+    else:
+        try:
+            user = getpass.getuser()
+        except (KeyError, OSError):
+            user = "user"
+        stats["title"] = (user, socket.gethostname())
+        stats["ip"] = local_ip()
+    return stats
+
+
+def clean(value):
+    return "".join(ch for ch in str(value) if ch.isprintable())
+
+
+def cell_width(char):
+    if unicodedata.combining(char):
+        return 0
+    return 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+
+
+def fit(text, limit):
+    width = 0
+    for i, char in enumerate(text):
+        width += cell_width(char)
+        if width > limit:
+            return text[:i]
+    return text
+
+
+def panel(stats, width, color, icons, accents=()):
+    a, b = (clean(part) for part in stats["title"])
+    heading = a + "@" + b
+    if len(heading) <= width:
+        heading = paint(a, accents[0] if accents else "iris", color) + paint("@", "muted", color) + paint(b, accents[-1] if accents else "gold", color)
+    else:
+        heading = fit(heading, width)
+    row_roles = ("iris", "iris", "love", "love", "rose", "rose",
+                 "gold", "gold", "gold", "foam", "foam", "foam")
+    if accents:
+        row_roles = tuple(accents[(i // 2) % len(accents)] for i in range(len(ICON)))
+    swatches = accents or ("iris", "love", "rose", "gold", "foam", "pine")
+    accents = accents or swatches[:5]
+    rule = ""
+    for i, role in enumerate(accents):
+        start = i * 20 // len(accents)
+        end = min(width, (i + 1) * 20 // len(accents))
+        rule += paint("━" * max(0, end - start), role, color)
+    lines = [heading, rule + paint("╌" * max(0, min(22, width - 20)), "muted", color)]
+    for key, role in zip(ICON, row_roles):
+        value = stats.get(key)
+        if value is None or value == "":
+            continue
+        label = (ICON[key] + "  " if icons else "") + key
+        label = label.ljust(13 if icons else 8)
+        space = max(0, width - len(label))
+        gauge = None
+        if key in ("memory", "disk"):
+            used, total = value
+            gauge = used / max(total, 1)
+            value = f"{used / 2**30:.1f} / {total / 2**30:.1f} GiB"
+        elif key == "battery":
+            percent, status = value
+            gauge = percent / 100
+            value = f"{percent}% {status}"
+        elif key == "uptime":
+            minutes = max(0, int(value // 60))
+            days, minutes = divmod(minutes, 1440)
+            hours, minutes = divmod(minutes, 60)
+            value = (f"{days}d " if days else "") + f"{hours}h {minutes}m"
+        elif key == "age":
+            value = f"{value} days"
+        bar = ""
+        if gauge is not None and space >= 13 + len(str(value)):
+            full = max(0, min(12, round(gauge * 12)))
+            ink = "foam" if gauge < .5 else "gold" if gauge < .8 else "love"
+            bar = paint("━" * full, ink, color) + paint("─" * (12 - full), "muted", color) + " "
+            space -= 13
+        lines.append(paint(fit(label, width), role, color) + bar + paint(fit(clean(value), space), "text", color))
+    if color:
+        lines.extend(("", "  ".join(paint("●", role, True) for role in swatches)
+                      if width >= 16 else ""))
+    return lines
+
+
+def asset_path(name="eclipse.gz"):
+    bundled = Path(__file__).resolve().parent.parent / "assets" / name
+    if bundled.is_file():
+        return bundled
+    cfg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+    return cfg / "crossfetch" / "assets" / name
+
+
+def frames(holiday=None):
+    name = f"holidays/{holiday}.gz" if holiday else "eclipse.gz"
+    with gzip.open(asset_path(name), "rt", encoding="utf-8") as stream:
+        return [frame.split("\n") for frame in stream.read().rstrip("\n").split("\n\x1e\n")]
+
+
+def daily_verse(day):
+    lines = asset_path("verses.txt").read_text(encoding="utf-8").splitlines()
+    return lines[day.timetuple().tm_yday % len(lines)]
+
+
+def print_verse(day, entry, season, accents, width, color):
+    quote = FEASTS[entry.art].verse if entry and entry.art in FEASTS else daily_verse(day)
+    if entry:
+        baptism = ("baptism of christ", "baptism of our lord", "baptism of the lord", "timkat", "timqet")
+        eastern_epiphany = entry.art == "epiphany" and "Orthodox" in entry.source
+        if eastern_epiphany or any(title in entry.name.casefold() for title in baptism):
+            quote = "Thou art my beloved Son, in whom I am well pleased. — Mark 1:11"
+    words, reference = quote.rsplit(" — ", 1)
+    label = entry.name if entry else season
+    if entry and entry.source != "Featured calendar":
+        label += " · " + entry.source.split(" · ", 1)[0]
+    width = max(1, min(width, 86))
+    primary = accents[0] if accents else "iris"
+    secondary = accents[-1] if accents else "foam"
+    for line in textwrap.wrap("“" + words + "”", width):
+        print(paint(line, "text", color))
+    for line in textwrap.wrap("— " + reference + ("  ·  " + label if label else ""), width):
+        print(paint(line, secondary if not label else primary, color))
+
+
+def first_holiday_play(holiday, year):
+    """Claim this year's automatic showing. Parallel shells share the marker."""
+    if os.environ.get("XDG_STATE_HOME"):
+        state = Path(os.environ["XDG_STATE_HOME"])
+    elif os.name == "nt":
+        state = Path(os.environ["LOCALAPPDATA"])
+    else:
+        state = Path.home() / ".local" / "state"
+    folder = state / "crossfetch" / "holidays"
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{year}-{holiday}").touch(exist_ok=False)
+    except FileExistsError:
+        return False
+    except OSError:
+        pass  # A read-only home can still show the scene.
+    return True
+
+
+@contextlib.contextmanager
+def keyboard():
+    """Detect type-ahead without consuming the next shell command."""
+    if not sys.stdin.isatty():
+        yield lambda: False
+    elif os.name == "nt":
+        import msvcrt
+        yield msvcrt.kbhit
+    else:
+        import select
+        import termios
+        import tty
+        fd = sys.stdin.fileno()
+        previous = termios.tcgetattr(fd)
+        try:
+            tty.setcbreak(fd, termios.TCSANOW)
+            yield lambda: bool(select.select([fd], [], [], 0)[0])
+        finally:
+            termios.tcsetattr(fd, termios.TCSANOW, previous)
+
+
+def play(art, rows, loops, size, fps=30):
+    def redraw(frame):
+        sys.stdout.write(f"\033[{rows}A\r" + "\n\r".join(" " + row for row in frame)
+                         + f"\033[{rows - len(frame) + 1}B\r")
+        sys.stdout.flush()
+
+    i = 0
+    with keyboard() as pending:
+        try:
+            sys.stdout.write("\033[?25l")
+            while loops == 0 or i < loops * len(art):
+                if pending() or shutil.get_terminal_size() != size:
+                    break
+                i += 1
+                redraw(art[i % len(art)])
+                time.sleep(1 / fps)
+        finally:
+            if shutil.get_terminal_size() == size:
+                redraw(art[0])
+            sys.stdout.write("\033[?25h")
+            sys.stdout.flush()
+
+
+def compact_intro(art, loops, size):
+    """Give the feast its own canvas, then return to the compact dashboard."""
+    sys.stdout.write("\033[?1049h\033[H")
+    try:
+        for line in art[0]:
+            print(" " + line)
+        play(art, len(art[0]), loops, size, fps=24)
+    finally:
+        sys.stdout.write("\033[?1049l")
+        sys.stdout.flush()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    view = parser.add_mutually_exclusive_group()
+    view.add_argument("--logo", action="store_true", help="show the day’s artwork on its own")
+    view.add_argument("--compact", action="store_true", help="show system stats without the art column")
+    view.add_argument("--fetch", action="store_true", help="show the dashboard (default)")
+    view.add_argument("--verse", action="store_true", help="show only the Bible verse and reference")
+    view.add_argument("--list", "--observances", action="store_true", help="list every match on the chosen date")
+    view.add_argument("--find", metavar="TEXT", help="search this calendar year by name or region")
+    parser.add_argument("--date", type=date.fromisoformat, metavar="YYYY-MM-DD", help="preview a local calendar date")
+    parser.add_argument("--calendar", choices=CALENDARS, default=os.environ.get("CROSSFETCH_CALENDAR", "all"),
+                        help="select a tradition (default: all; set CROSSFETCH_CALENDAR to remember)")
+    parser.add_argument("--holiday", "--feast", metavar="NAME", help="preview the eclipse or a feast name or key from --list")
+    parser.add_argument("--static", action="store_true", help="skip the animation")
+    parser.add_argument("--private", action="store_true", help="hide login, hostname and local IP")
+    parser.add_argument("--plain", action="store_true", help="use text labels without Nerd Font icons")
+    parser.add_argument("--loops", type=int, default=1, help="animation cycles (default 1, 0 until a keypress)")
+    parser.add_argument("--version", action="version", version=f"crossfetch {VERSION}")
+    args = parser.parse_args()
+    if os.name == "nt" and not sys.stdout.isatty():
+        sys.stdout.reconfigure(encoding="utf-8")
+    if args.loops < 0:
+        parser.error("--loops must be zero or positive")
+    size = shutil.get_terminal_size()
+    tty_out = sys.stdout.isatty()
+    color = tty_out and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
+    if os.name == "nt" and color:
+        kernel = ctypes.windll.kernel32
+        handle = kernel.GetStdHandle(-11)
+        mode = ctypes.c_uint32()
+        color = bool(kernel.GetConsoleMode(handle, ctypes.byref(mode)) and
+                     kernel.SetConsoleMode(handle, mode.value | 4))
+    today = args.date or date.today()
+    assets = asset_path().parent
+    if args.calendar not in CALENDARS:
+        parser.error("unknown CROSSFETCH_CALENDAR value: " + args.calendar)
+    if args.holiday is not None and (args.find is not None or args.list):
+        parser.error("--holiday selects one scene; use --find or --list on its own")
+    if args.find is not None:
+        count = 0
+        try:
+            for stamp, entry in find_entries(today.year, args.find, assets, args.calendar):
+                print(f"{stamp}  {entry.name}  [{entry.source}]")
+                count += 1
+        except ValueError as exc:
+            parser.error(str(exc))
+        if not count:
+            print(f"No matching Christian observance in {today.year}.")
+        return 0
+    eclipse = (args.holiday or "").strip().casefold() == "eclipse"
+    requested = featured_key(args.holiday)
+    entries = [] if requested or eclipse else day_entries(today, assets, args.calendar)
+    if args.list:
+        print(f"{today} · {len(entries)} calendar entries")
+        for entry in entries:
+            print(f"{entry.name}  [{entry.source}]  {entry.key}")
+        return 0
+    try:
+        if eclipse:
+            entry = None
+        elif requested:
+            entry = featured(requested)
+        elif args.holiday is not None:
+            entry = preview(args.holiday, today, entries, assets, args.calendar)
+        else:
+            entry = highlight(today, entries)
+    except ValueError as exc:
+        parser.error(str(exc))
+    season, accents = calendar_day(today)[1:] if args.calendar in ("all", "featured", "catholic", "anglican", "lutheran") else ("", ())
+    if eclipse:
+        season, accents = "", ()
+    holiday = entry.art if entry else None
+    if entry:
+        accents = entry.accents
+    text_width = size.columns - 1 if tty_out else 86
+    if args.verse:
+        print_verse(today, entry, season, accents, text_width, color)
+        return 0
+    if args.logo and (not color or size.columns < 39):
+        if holiday:
+            print(entry.name)
+        else:
+            print("    .-\"\"-.\n  .'      '.\n (    ●     )\n  '.      .'\n    '-..-'")
+        return 0
+    show_art = args.logo or (color and not args.compact and size.columns >= 88)
+    panel_width = max(1, size.columns - (41 if show_art else 1)) if tty_out else 200
+    info = []
+    if not args.logo:
+        stats = collect(args.private)
+        if args.private and holiday:
+            stats["title"] = ("crossfetch", holiday)
+        info = panel(stats, panel_width, color, color and not args.plain, accents)
+    can_move = color and not args.static and size.columns >= 39 and size.lines > 19
+    loops = args.loops if args.loops or sys.stdin.isatty() else 1
+    animate_feast = False
+    if holiday and can_move and (not show_art or size.lines > max(19, len(info) + 2)):
+        if args.holiday or args.date or args.logo:
+            animate_feast = True
+        elif sys.stdin.isatty():
+            marker = holiday
+            if entry.source != "Featured calendar":
+                # Two different saints can share art, and churches can keep a
+                # feast on different civil dates in the same year.
+                identity = (entry.name + "|" + entry.source).encode("utf-8")
+                marker = f"{today:%m-%d}-{hashlib.sha256(identity).hexdigest()[:16]}"
+            animate_feast = first_holiday_play(marker, today.year)
+    art = frames(holiday) if show_art or animate_feast else []
+    if animate_feast and not show_art:
+        compact_intro(art, loops, size)
+        art = []
+    if show_art and info:
+        info = ["", ""] + info
+    rows = max(len(info), len(art[0]) if art else 0)
+    for i in range(rows):
+        left = ""
+        if art:
+            left = " " + (art[0][i] if i < len(art[0]) else " " * 37)
+            if info:
+                left += "   "
+        print(left + (info[i] if i < len(info) else ""))
+    sys.stdout.flush()
+    if art and can_move and size.lines > rows and (not holiday or animate_feast):
+        play(art, rows, loops, size, fps=24 if holiday else 30)
+    if not args.logo:
+        print()
+        print_verse(today, entry, season, accents, text_width, color)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        status = main()
+        sys.stdout.flush()
+        sys.exit(status)
+    except BrokenPipeError:
+        sys.stdout = None
+    except KeyboardInterrupt:
+        sys.exit(130)
+    except OSError as exc:
+        sys.exit(f"crossfetch: {exc}")
